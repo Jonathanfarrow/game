@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pixel World Editor</title>
+    <style>
+      :root { 
+        --bottomDockH: 300px; 
+        --sideBarW: 260px;
+        --sidePad: 12px;
+      }
+      html, body, #editor-root { margin: 0; padding: 0; width: 100%; height: 100%; background: #0b0e14; color: #e7e9ee; font-family: ui-sans-serif, system-ui, -apple-system; }
+      #editor-root { display: grid; place-items: center; }
+      #canvasContainer {
+        position: absolute; 
+        top: 64px; 
+        left: calc(var(--sidePad) + var(--sideBarW) + var(--sidePad)); 
+        right: calc(var(--sidePad) + var(--sideBarW) + var(--sidePad)); 
+        bottom: var(--bottomDockH);
+        pointer-events: none;
+      }
+      #editor-canvas { width: 100%; height: 100%; position: relative; pointer-events: auto; }
+      .ui-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
+      .panel { pointer-events: auto; background: rgba(12, 15, 22, 0.9); border: 1px solid #293241; border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,0.3); }
+      #leftBar { position: absolute; top: 12px; left: 12px; width: var(--sideBarW); display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+      #rightBar { position: absolute; top: 12px; right: 12px; width: var(--sideBarW); display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+      #toolbar { position: absolute; left: 50%; transform: translateX(-50%); top: 12px; display: flex; gap: 8px; }
+      .section { padding: 10px 12px; }
+      .section h3 { margin: 0 0 8px 0; font-size: 12px; font-weight: 700; letter-spacing: .03em; color: #a8b3c7; text-transform: uppercase; }
+      .row { display: flex; align-items: center; gap: 8px; }
+      .btn { background: #111621; color: #e7e9ee; border: 1px solid #2a3142; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+      .btn:hover { background: #151c2a; }
+      .list { max-height: 220px; overflow: auto; padding-right: 6px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, 28px); grid-auto-rows: 28px; gap: 6px; justify-content: start; }
+      .tile { width: 28px; height: 28px; background: #1b2230; border: 1px solid #2b3547; border-radius: 4px; cursor: pointer; }
+      .tile:hover { border-color: #4ca3ff; }
+      .tile.selected { border-color: #4ca3ff; border-width: 2px; box-shadow: 0 0 8px rgba(76, 163, 255, 0.5); }
+      .status { position: absolute; bottom: calc(var(--bottomDockH) + 10px); left: 10px; background: rgba(0,0,0,0.5); border: 1px solid #2a3142; border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+      #palettePanel { max-height: 360px; overflow: auto; }
+      #bottomDock {
+        position: absolute;
+        left: calc(var(--sidePad) + var(--sideBarW) + var(--sidePad));
+        right: calc(var(--sidePad) + var(--sideBarW) + var(--sidePad));
+        bottom: 0;
+        height: var(--bottomDockH);
+        padding: 8px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        background: rgba(12, 15, 22, 0.98);
+        border-top: 1px solid #293241;
+        pointer-events: auto;
+      }
+      #tilesetBrowser { 
+        display: flex; 
+        align-items: center; 
+        gap: 8px; 
+        overflow-x: auto; 
+        flex: 1 1 50%;
+      }
+      #fileBrowser { 
+        flex: 1; 
+        display: block; 
+        overflow: hidden;
+        min-height: 0;
+      }
+      .ts-thumb { width: 64px; height: 64px; border: 1px solid #2b3547; background-size: cover; background-position: center; border-radius: 6px; cursor: pointer; }
+      .ts-thumb.sel { outline: 2px solid #4ca3ff; }
+      .properties-body { max-height: 300px; overflow-y: auto; padding-right: 6px; }
+      .properties-body > div { margin-bottom: 8px; }
+      .properties-body input, .properties-body select { font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <div id="editor-root"></div>
+    <div id="canvasContainer">
+      <div id="editor-canvas"></div>
+      <div id="status" class="status">x:0 y:0 zoom:1.00</div>
+    </div>
+    <div class="ui-overlay">
+      <div id="toolbar" class="panel section">
+        <button id="toolBrush" class="btn">Brush (B)</button>
+        <button id="toolEraser" class="btn">Eraser (E)</button>
+        <button id="toolFill" class="btn">Fill (F)</button>
+        <button id="toolSelect" class="btn">Select (S)</button>
+        <button id="toolCollision" class="btn">Collision (C)</button>
+        <button id="toolPSpawn" class="btn">Player Spawn</button>
+        <button id="toolNpcSpawn" class="btn">NPC Spawn</button>
+        <button id="btnPlay" class="btn">Play</button>
+        <button id="btnUndo" class="btn">Undo (Z)</button>
+        <button id="btnRedo" class="btn">Redo (Y)</button>
+        <button id="btnSave" class="btn">Save</button>
+        <button id="btnLoad" class="btn">Load</button>
+        <button id="btnScan" class="btn">Scan Folder</button>
+      </div>
+      <div id="leftBar">
+        <div id="mapSizePanel" class="panel section">
+          <h3>Map Size</h3>
+          <div class="row" style="margin-bottom:8px;">
+            <label for="mapWidth" style="width:60px;">Width</label>
+            <input id="mapWidth" type="number" value="128" min="8" max="4096" style="width:80px;">
+          </div>
+          <div class="row" style="margin-bottom:8px;">
+            <label for="mapHeight" style="width:60px;">Height</label>
+            <input id="mapHeight" type="number" value="128" min="8" max="4096" style="width:80px;">
+          </div>
+          <button id="applyMapSize" class="btn">Apply</button>
+        </div>
+        <div id="palettePanel" class="panel section">
+          <h3>Palette</h3>
+          <div id="paletteGrid" class="grid"></div>
+        </div>
+        <div id="tilesetsPanel" class="panel section">
+          <h3>Tilesets</h3>
+          <div class="list" id="tilesetList"></div>
+          <div class="row">
+            <button id="btnAddTileset" class="btn">Add</button>
+            <button id="btnReloadTiles" class="btn">Reload</button>
+          </div>
+        </div>
+      </div>
+      <div id="rightBar">
+        <div id="layersPanel" class="panel section">
+          <h3>Layers</h3>
+          <div class="list" id="layersList"></div>
+          <div class="row">
+            <button id="btnAddLayer" class="btn">Add</button>
+            <button id="btnRemoveLayer" class="btn">Remove</button>
+          </div>
+        </div>
+        <div id="buildingsPanel" class="panel section">
+          <h3>Buildings</h3>
+          <div class="list" id="buildingsList"></div>
+        </div>
+        <div id="npcTemplatesPanel" class="panel section">
+          <h3>NPC Templates</h3>
+          <div class="list" id="npcTemplatesList"></div>
+        </div>
+        <div id="propsPanel" class="panel section">
+          <h3>Properties</h3>
+          <div id="propsBody" class="properties-body">No selection</div>
+        </div>
+      </div>
+      <div id="bottomDock" class="panel">
+        <div style="display:flex; flex-direction:column; gap:6px; height:100%;">
+          <div class="row">
+            <input id="assetSearch" placeholder="Search assets..." style="flex:1; background:#111621; color:#e7e9ee; border:1px solid #2a3142; border-radius:6px; padding:6px 8px;">
+          </div>
+          <div id="fileBrowser" style="flex:1; overflow:hidden; position:relative;"></div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/editor/main.ts"></script>
+  </body>
+  </html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Map Editor</title>
+    <style>
+      html, body { 
+        margin: 0; 
+        padding: 0; 
+        width: 100%; 
+        height: 100%; 
+        background: #0d0f14; 
+        color: #e7e9ee; 
+        font-family: ui-sans-serif, system-ui, -apple-system;
+        overflow: hidden;
+      }
+      
+      .editor-layout { 
+        display: flex; 
+        flex-direction: row; 
+        width: 100%; 
+        height: 100vh; 
+      }
+      
+      .editor-sidebar { 
+        width: 350px; 
+        height: 100%; 
+        background: #1a1a1a; 
+        padding: 20px; 
+        overflow-y: auto; 
+        border-right: 2px solid #333; 
+        flex-shrink: 0; 
+      }
+      
+      .editor-canvas { 
+        flex: 1; 
+        height: 100%; 
+        position: relative; 
+        overflow: hidden; 
+      }
+      
+      .editor-section { margin-bottom: 20px; }
+      .editor-section h3 { margin: 0 0 10px 0; color: #fff; font-size: 14px; }
+      
+      .tool-buttons { display: flex; gap: 10px; margin-bottom: 15px; }
+      .tool-btn { 
+        padding: 8px 12px; 
+        background: #333; 
+        color: #fff; 
+        border: none; 
+        border-radius: 4px; 
+        cursor: pointer; 
+        font-size: 12px;
+      }
+      .tool-btn.active { background: #00ff00; color: #000; }
+      .tool-btn.delete { background: #ff4444; }
+      .tool-btn.delete.active { background: #ff6666; }
+      
+      .tile-grid { 
+        display: grid; 
+        grid-template-columns: repeat(4, 60px); 
+        gap: 5px; 
+        background: #222; 
+        padding: 10px; 
+        border-radius: 4px; 
+      }
+      .tile-item { 
+        width: 60px; 
+        height: 60px; 
+        border: 2px solid #444; 
+        cursor: pointer; 
+        position: relative;
+        background-size: contain;
+      }
+      .tile-item.selected { border-color: #00ff00; }
+      .tile-item:hover { border-color: #888; }
+      
+      .tilemap-browser { max-height: 300px; overflow-y: auto; }
+      .tilemap-item { 
+        display: flex; 
+        align-items: center; 
+        padding: 8px; 
+        background: #333; 
+        margin-bottom: 5px; 
+        border-radius: 4px; 
+        cursor: pointer; 
+      }
+      .tilemap-item:hover { background: #444; }
+      .tilemap-item.selected { background: #00ff00; color: #000; }
+      .tilemap-preview { width: 40px; height: 40px; margin-right: 10px; background-size: contain; }
+      
+      .npc-list { max-height: 200px; overflow-y: auto; }
+      .npc-item { 
+        display: flex; 
+        align-items: center; 
+        padding: 8px; 
+        background: #333; 
+        margin-bottom: 5px; 
+        border-radius: 4px; 
+        cursor: pointer; 
+      }
+      .npc-item:hover { background: #444; }
+      .npc-item.selected { background: #44ff44; color: #000; }
+      .npc-preview { width: 32px; height: 32px; margin-right: 10px; background-size: contain; }
+    </style>
+  </head>
+  <body>
+    <div class="editor-layout">
+      <div class="editor-sidebar">
+        <div class="editor-section">
+          <h3>Map</h3>
+          <div class="tool-buttons">
+            <button class="tool-btn" id="new-map-btn">New Blank Map</button>
+            <button class="tool-btn" id="load-map-btn">Load Map</button>
+          </div>
+          <div style="margin-top: 10px;">
+            <label style="display: block; font-size: 12px; margin-bottom: 5px;">Map Size:</label>
+            <input type="number" id="map-width" value="20" style="width: 50px; margin-right: 5px;" min="5" max="100">
+            x
+            <input type="number" id="map-height" value="15" style="width: 50px; margin-left: 5px;" min="5" max="100">
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h3>Tilemap Config</h3>
+          <div style="margin-bottom: 10px;">
+            <label style="display: block; font-size: 12px; margin-bottom: 5px;">Tile Size:</label>
+            <input type="number" id="tile-width" value="64" style="width: 50px; margin-right: 5px;" min="8" max="256">
+            x
+            <input type="number" id="tile-height" value="64" style="width: 50px; margin-left: 5px;" min="8" max="256">
+          </div>
+          <div style="margin-bottom: 10px;">
+            <label style="display: block; font-size: 12px; margin-bottom: 5px;">Grid Columns:</label>
+            <input type="number" id="tile-columns" value="4" style="width: 60px;" min="1" max="32">
+            <button class="tool-btn" id="auto-detect-btn" style="margin-left: 10px; padding: 4px 8px; font-size: 10px;">Auto-detect</button>
+          </div>
+          <div>
+            <button class="tool-btn" id="apply-tilemap-btn" style="background: #666;">Apply Config</button>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h3>Tools</h3>
+          <div class="tool-buttons">
+            <button class="tool-btn active" data-tool="tile">Tile</button>
+            <button class="tool-btn" data-tool="building">Building</button>
+            <button class="tool-btn" data-tool="decoration">Decoration</button>
+            <button class="tool-btn" data-tool="npc">NPC</button>
+            <button class="tool-btn delete" data-tool="delete">Delete</button>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h3>Terrain</h3>
+          <div class="tilemap-browser">
+            <div class="tilemap-item selected" data-tilemap="/Terrain/Tilemap_color1.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Tilemap_color1.png')"></div>
+              <span>Grass (Color 1)</span>
+            </div>
+            <div class="tilemap-item" data-tilemap="/Terrain/Tilemap_color2.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Tilemap_color2.png')"></div>
+              <span>Grass (Color 2)</span>
+            </div>
+            <div class="tilemap-item" data-tilemap="/Terrain/Tilemap_color3.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Tilemap_color3.png')"></div>
+              <span>Desert</span>
+            </div>
+            <div class="tilemap-item" data-tilemap="/Terrain/Tilemap_color4.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Tilemap_color4.png')"></div>
+              <span>Winter</span>
+            </div>
+            <div class="tilemap-item" data-tilemap="/Terrain/Tilemap_color5.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Tilemap_color5.png')"></div>
+              <span>Autumn</span>
+            </div>
+            <div class="tilemap-item" data-tilemap="/Terrain/Water Background color.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Water Background color.png')"></div>
+              <span>Water Background</span>
+            </div>
+            <div class="tilemap-item" data-tilemap="/Terrain/Water Foam.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Water Foam.png')"></div>
+              <span>Water Foam</span>
+            </div>
+            <div class="tilemap-item" data-tilemap="/Terrain/Shadow.png">
+              <div class="tilemap-preview" style="background-image: url('/Terrain/Shadow.png')"></div>
+              <span>Shadows</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h3>Tiles</h3>
+          <div class="tile-grid" id="tile-grid">
+            <!-- Tiles populated by JS -->
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h3>Buildings</h3>
+          <div class="npc-list" id="buildings-list">
+            <div class="npc-item" data-building="/Buildings/Blue Buildings/House1.png">
+              <div class="npc-preview" style="background-image: url('/Buildings/Blue Buildings/House1.png'); background-size: contain;"></div>
+              <span>House 1</span>
+            </div>
+            <div class="npc-item" data-building="/Buildings/Blue Buildings/House2.png">
+              <div class="npc-preview" style="background-image: url('/Buildings/Blue Buildings/House2.png'); background-size: contain;"></div>
+              <span>House 2</span>
+            </div>
+            <div class="npc-item" data-building="/Buildings/Blue Buildings/Castle.png">
+              <div class="npc-preview" style="background-image: url('/Buildings/Blue Buildings/Castle.png'); background-size: contain;"></div>
+              <span>Castle</span>
+            </div>
+            <div class="npc-item" data-building="/Buildings/Blue Buildings/Tower.png">
+              <div class="npc-preview" style="background-image: url('/Buildings/Blue Buildings/Tower.png'); background-size: contain;"></div>
+              <span>Tower</span>
+            </div>
+            <div class="npc-item" data-building="/Buildings/Blue Buildings/Barracks.png">
+              <div class="npc-preview" style="background-image: url('/Buildings/Blue Buildings/Barracks.png'); background-size: contain;"></div>
+              <span>Barracks</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h3>Decorations</h3>
+          <div class="npc-list" id="decorations-list">
+            <div class="npc-item" data-decoration="/Decorations/Trees/Tree1.png">
+              <div class="npc-preview" style="background-image: url('/Decorations/Trees/Tree1.png'); background-size: contain;"></div>
+              <span>Tree 1</span>
+            </div>
+            <div class="npc-item" data-decoration="/Decorations/Trees/Tree2.png">
+              <div class="npc-preview" style="background-image: url('/Decorations/Trees/Tree2.png'); background-size: contain;"></div>
+              <span>Tree 2</span>
+            </div>
+            <div class="npc-item" data-decoration="/Decorations/Rocks/Rock1.png">
+              <div class="npc-preview" style="background-image: url('/Decorations/Rocks/Rock1.png'); background-size: contain;"></div>
+              <span>Rock 1</span>
+            </div>
+            <div class="npc-item" data-decoration="/Decorations/Rocks/Rock2.png">
+              <div class="npc-preview" style="background-image: url('/Decorations/Rocks/Rock2.png'); background-size: contain;"></div>
+              <span>Rock 2</span>
+            </div>
+            <div class="npc-item" data-decoration="/Decorations/Bushes/Bushe1.png">
+              <div class="npc-preview" style="background-image: url('/Decorations/Bushes/Bushe1.png'); background-size: contain;"></div>
+              <span>Bush 1</span>
+            </div>
+            <div class="npc-item" data-decoration="/Decorations/Water Rocks/Water Rocks_01.png">
+              <div class="npc-preview" style="background-image: url('/Decorations/Water Rocks/Water Rocks_01.png'); background-size: contain;"></div>
+              <span>Water Rock</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h3>NPCs</h3>
+          <div class="npc-list">
+            <div class="npc-item" data-npc="warrior">
+              <div class="npc-preview" style="background-image: url('/Units/Blue Units/Warrior/Warrior_Idle.png'); background-position: 0 0; background-size: 600% 100%;"></div>
+              <span>Warrior</span>
+            </div>
+            <div class="npc-item" data-npc="archer">
+              <div class="npc-preview" style="background-image: url('/Units/Green Units/Archer/Archer_Idle.png'); background-position: 0 0; background-size: 600% 100%;"></div>
+              <span>Archer</span>
+            </div>
+            <div class="npc-item" data-npc="mage">
+              <div class="npc-preview" style="background-image: url('/Units/Purple Units/Mage/Mage_Idle.png'); background-position: 0 0; background-size: 600% 100%;"></div>
+              <span>Mage</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <button class="tool-btn" id="save-btn" style="width: 100%; background: #0066cc;">Save Map</button>
+        </div>
+      </div>
+
+      <div class="editor-canvas" id="editor-canvas">
+        <!-- Phaser canvas will be injected here -->
+      </div>
+    </div>
+
+    <script type="module" src="/src/editor.ts"></script>
+  </body>
+</html>

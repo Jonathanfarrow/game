@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Quest Editor - Game Development Studio</title>
+    <style>
+      :root {
+        --primary: #4ca3ff;
+        --secondary: #ff6b35;
+        --bg-dark: #0b0e14;
+        --bg-panel: #1a1f2e;
+        --bg-input: #111621;
+        --border: #4a5568;
+        --text: #e7e9ee;
+        --text-muted: #a8b3c7;
+      }
+      
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      
+      html, body {
+        width: 100%;
+        height: 100%;
+        background: var(--bg-dark);
+        color: var(--text);
+        font-family: ui-sans-serif, system-ui, -apple-system;
+        overflow-x: hidden;
+      }
+      
+      .header {
+        background: var(--bg-panel);
+        border-bottom: 2px solid var(--primary);
+        padding: 20px 24px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        position: sticky;
+        top: 0;
+        z-index: 100;
+      }
+      
+      .header h1 {
+        color: var(--primary);
+        font-size: 28px;
+        margin: 0;
+      }
+      
+      .header p {
+        color: var(--text-muted);
+        margin: 4px 0 0 0;
+        font-size: 14px;
+      }
+      
+      .header-actions {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+      }
+      
+      .btn {
+        background: var(--primary);
+        color: white;
+        border: none;
+        padding: 10px 20px;
+        border-radius: 6px;
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 14px;
+        transition: all 0.2s;
+      }
+      
+      .btn:hover {
+        background: #66b3ff;
+        transform: translateY(-1px);
+      }
+      
+      .btn-secondary {
+        background: var(--secondary);
+      }
+      
+      .btn-secondary:hover {
+        background: #ff8555;
+      }
+      
+      .btn-danger {
+        background: #ff4444;
+      }
+      
+      .btn-danger:hover {
+        background: #ff6666;
+      }
+      
+      .main-container {
+        display: grid;
+        grid-template-columns: 350px 1fr;
+        height: calc(100vh - 84px);
+      }
+      
+      .sidebar {
+        background: var(--bg-panel);
+        border-right: 1px solid var(--border);
+        padding: 24px;
+        overflow-y: auto;
+      }
+      
+      .sidebar h2 {
+        color: var(--primary);
+        font-size: 20px;
+        margin-bottom: 16px;
+      }
+      
+      .search-section {
+        margin-bottom: 20px;
+      }
+      
+      .search-input {
+        width: 100%;
+        background: var(--bg-input);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        margin-bottom: 8px;
+        font-size: 14px;
+      }
+      
+      .filter-select {
+        width: 100%;
+        background: var(--bg-input);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        font-size: 14px;
+      }
+      
+      .quest-list {
+        max-height: calc(100vh - 300px);
+        overflow-y: auto;
+      }
+      
+      .quest-card {
+        background: #2a3142;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 16px;
+        margin-bottom: 12px;
+        cursor: pointer;
+        transition: all 0.2s;
+      }
+      
+      .quest-card:hover {
+        background: #3a4152;
+        border-color: var(--primary);
+      }
+      
+      .quest-card.active {
+        background: var(--primary);
+        color: white;
+      }
+      
+      .quest-title {
+        font-weight: 600;
+        font-size: 16px;
+        margin-bottom: 6px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      
+      .quest-type-badge {
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-size: 10px;
+        font-weight: bold;
+        text-transform: uppercase;
+      }
+      
+      .quest-type-fixed {
+        background: var(--primary);
+        color: white;
+      }
+      
+      .quest-type-dynamic {
+        background: var(--secondary);
+        color: white;
+      }
+      
+      .quest-meta {
+        color: var(--text-muted);
+        font-size: 12px;
+        margin-bottom: 4px;
+      }
+      
+      .quest-description {
+        font-size: 13px;
+        color: var(--text-muted);
+        line-height: 1.4;
+      }
+      
+      .editor-panel {
+        padding: 24px;
+        overflow-y: auto;
+      }
+      
+      .editor-empty {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        color: var(--text-muted);
+        text-align: center;
+      }
+      
+      .editor-empty h2 {
+        font-size: 24px;
+        margin-bottom: 8px;
+        color: var(--text-muted);
+      }
+      
+      .form-section {
+        background: var(--bg-panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 20px;
+        margin-bottom: 20px;
+      }
+      
+      .form-section h3 {
+        color: var(--primary);
+        margin-bottom: 16px;
+        font-size: 18px;
+      }
+      
+      .form-row {
+        display: grid;
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+      
+      .form-row.two-col {
+        grid-template-columns: 1fr 1fr;
+      }
+      
+      .form-group {
+        display: flex;
+        flex-direction: column;
+      }
+      
+      .form-label {
+        color: var(--text-muted);
+        font-size: 12px;
+        margin-bottom: 6px;
+        font-weight: 500;
+      }
+      
+      .form-input {
+        background: var(--bg-input);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        font-size: 14px;
+      }
+      
+      .form-textarea {
+        background: var(--bg-input);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 12px;
+        font-size: 14px;
+        resize: vertical;
+        min-height: 80px;
+      }
+      
+      .dynamic-section {
+        border: 2px solid var(--secondary);
+        background: var(--bg-panel);
+      }
+      
+      .dynamic-section h3 {
+        color: var(--secondary);
+      }
+      
+      .list-container {
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--bg-input);
+        min-height: 120px;
+        max-height: 200px;
+        overflow-y: auto;
+        padding: 12px;
+      }
+      
+      .list-item {
+        background: #2a3142;
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 10px;
+        margin-bottom: 8px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      
+      .list-empty {
+        color: #666;
+        text-align: center;
+        padding: 40px 20px;
+        font-style: italic;
+      }
+      
+      .btn-small {
+        background: var(--primary);
+        color: white;
+        border: none;
+        padding: 4px 8px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 11px;
+      }
+      
+      .btn-small.danger {
+        background: #ff4444;
+      }
+      
+      .checkbox-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      
+      .checkbox-group input[type="checkbox"] {
+        width: 16px;
+        height: 16px;
+      }
+      
+      .editor-actions {
+        display: flex;
+        gap: 12px;
+        justify-content: flex-end;
+        padding: 20px 0;
+        border-top: 1px solid var(--border);
+        margin-top: 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Header -->
+    <div class="header">
+      <div>
+        <h1>Quest Editor</h1>
+        <p>Design and manage quests for your game world</p>
+      </div>
+      <div class="header-actions">
+        <button id="newFixedQuest" class="btn">New Fixed Quest</button>
+        <button id="newDynamicQuest" class="btn btn-secondary">New Dynamic Quest</button>
+        <button id="backToEditor" class="btn btn-danger">Back to Editor</button>
+      </div>
+    </div>
+
+    <!-- Main Container -->
+    <div class="main-container">
+      <!-- Sidebar -->
+      <div class="sidebar">
+        <h2>Quest Library</h2>
+        
+        <!-- Search and Filter -->
+        <div class="search-section">
+          <input id="questSearch" class="search-input" placeholder="Search quests..." />
+          <select id="questFilter" class="filter-select">
+            <option value="all">All Quests</option>
+            <option value="fixed">Fixed Quests</option>
+            <option value="dynamic">Dynamic Quests</option>
+            <option value="kill">Kill Quests</option>
+            <option value="collect">Collect Quests</option>
+            <option value="deliver">Deliver Quests</option>
+            <option value="talk">Social Quests</option>
+            <option value="escort">Escort Quests</option>
+            <option value="explore">Exploration Quests</option>
+          </select>
+        </div>
+        
+        <!-- Quest List -->
+        <div id="questList" class="quest-list">
+          <div class="list-empty">
+            No quests created yet.<br>
+            Click "New Fixed Quest" or "New Dynamic Quest" to get started.
+          </div>
+        </div>
+      </div>
+
+      <!-- Editor Panel -->
+      <div class="editor-panel">
+        <div id="editorContent" class="editor-empty">
+          <h2>Welcome to Quest Editor</h2>
+          <p>Select a quest from the library or create a new one to start editing.</p>
+          <div style="margin-top: 24px;">
+            <button id="createFirstQuest" class="btn">Create Your First Quest</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/editor/quest-editor.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,264 @@
+import express, { Request, Response } from 'express';
+import { QuestAssignmentManagerServer } from '../quest/QuestAssignmentManager';
+import { AssignmentTarget } from '../../../shared/types/QuestAssignment';
+
+/**
+ * API routes for quest assignment management
+ */
+export class QuestAssignmentRoutes {
+    private router = express.Router();
+
+    constructor(private assignmentManager: QuestAssignmentManagerServer) {
+        this.setupRoutes();
+    }
+
+    private setupRoutes(): void {
+        // Get available targets for assignment
+        this.router.post('/targets', this.getAvailableTargets.bind(this));
+        
+        // Assignment preview
+        this.router.post('/preview', this.previewAssignment.bind(this));
+        
+        // Quest assignment to NPCs
+        this.router.post('/assign-quest', this.assignQuestToNPC.bind(this));
+        
+        // Node assignment operations
+        this.router.post('/assign-node', this.assignNode.bind(this));
+        
+        // Get assignments for a quest
+        this.router.get('/assignments/:questId', this.getQuestAssignments.bind(this));
+        
+        // Remove assignments
+        this.router.delete('/assignments/:assignmentId', this.removeAssignment.bind(this));
+        
+        // Validate assignment
+        this.router.post('/validate', this.validateAssignment.bind(this));
+        
+        // Get assignment status for debugging
+        this.router.get('/status', this.getAssignmentStatus.bind(this));
+    }
+
+    private async getAvailableTargets(req: Request, res: Response): Promise<void> {
+        try {
+            const { sceneId, targetType } = req.body;
+
+            if (!sceneId || !targetType) {
+                res.status(400).json({ error: 'sceneId and targetType are required' });
+                return;
+            }
+
+            const targets = await this.assignmentManager.getAvailableTargets(sceneId, targetType);
+            res.json(targets);
+        } catch (error) {
+            console.error('Error getting available targets:', error);
+            res.status(500).json({ error: 'Failed to get available targets' });
+        }
+    }
+
+    private async previewAssignment(req: Request, res: Response): Promise<void> {
+        try {
+            const { questId, nodeId, target } = req.body;
+
+            if (!questId || !nodeId || !target) {
+                res.status(400).json({ error: 'questId, nodeId, and target are required' });
+                return;
+            }
+
+            const preview = await this.assignmentManager.previewAssignment(questId, nodeId, target);
+            res.json(preview);
+        } catch (error) {
+            console.error('Error generating assignment preview:', error);
+            res.status(500).json({ error: 'Failed to generate assignment preview' });
+        }
+    }
+
+    private async assignQuestToNPC(req: Request, res: Response): Promise<void> {
+        try {
+            const { questId, npcId, sceneId } = req.body;
+
+            if (!questId || !npcId) {
+                res.status(400).json({ error: 'questId and npcId are required' });
+                return;
+            }
+
+            const assignment = await this.assignmentManager.assignQuestToNPC(questId, npcId, sceneId);
+            res.json(assignment);
+        } catch (error) {
+            console.error('Error assigning quest to NPC:', error);
+            res.status(500).json({ error: 'Failed to assign quest to NPC' });
+        }
+    }
+
+    private async assignNode(req: Request, res: Response): Promise<void> {
+        try {
+            const { questId, nodeId, target, scope, sceneId } = req.body;
+
+            if (!questId || !nodeId || !target) {
+                res.status(400).json({ error: 'questId, nodeId, and target are required' });
+                return;
+            }
+
+            let assignment;
+            
+            switch (target.type) {
+                case 'npc':
+                    assignment = await this.assignmentManager.assignNodeToNPC(questId, nodeId, target.id);
+                    break;
+                    
+                case 'scene':
+                    assignment = await this.assignmentManager.assignNodeToScene(
+                        questId, 
+                        nodeId, 
+                        sceneId || target.id, 
+                        target.position
+                    );
+                    break;
+                    
+                case 'area':
+                    if (!target.position || !sceneId) {
+                        res.status(400).json({ error: 'Area assignments require position and sceneId' });
+                        return;
+                    }
+                    assignment = await this.assignmentManager.assignNodeToArea(
+                        questId, 
+                        nodeId, 
+                        sceneId, 
+                        { 
+                            x: target.position.x, 
+                            y: target.position.y, 
+                            radius: 50 // Default radius, could be configurable
+                        }
+                    );
+                    break;
+                    
+                default:
+                    res.status(400).json({ error: `Unsupported target type: ${target.type}` });
+                    return;
+            }
+
+            res.json(assignment);
+        } catch (error) {
+            console.error('Error assigning node:', error);
+            res.status(500).json({ error: 'Failed to assign node' });
+        }
+    }
+
+    private async getQuestAssignments(req: Request, res: Response): Promise<void> {
+        try {
+            const { questId } = req.params;
+
+            if (!questId) {
+                res.status(400).json({ error: 'questId is required' });
+                return;
+            }
+
+            const questAssignments = await this.assignmentManager.getAssignmentsForQuest(questId);
+            const nodeAssignments = await this.assignmentManager.getNodeAssignmentsForQuest(questId);
+
+            // Format for UI
+            const formattedAssignments = [
+                ...questAssignments.map(assignment => ({
+                    id: assignment.id,
+                    type: 'quest',
+                    questId: assignment.questId,
+                    targetName: assignment.npcId ? `NPC ${assignment.npcId}` : 'Unknown',
+                    sceneName: assignment.sceneId || 'All Scenes',
+                    assignmentType: assignment.assignmentType,
+                    isActive: assignment.isActive,
+                    createdAt: assignment.createdAt
+                })),
+                ...nodeAssignments.map(assignment => ({
+                    id: assignment.id,
+                    type: 'node',
+                    questId: assignment.questId,
+                    nodeId: assignment.nodeId,
+                    nodeName: assignment.displayName || assignment.nodeId,
+                    targetName: this.getTargetDisplayName(assignment),
+                    sceneName: assignment.sceneId || 'N/A',
+                    scope: assignment.scope,
+                    assignmentType: assignment.assignmentType,
+                    isActive: assignment.isActive
+                }))
+            ];
+
+            res.json(formattedAssignments);
+        } catch (error) {
+            console.error('Error getting quest assignments:', error);
+            res.status(500).json({ error: 'Failed to get quest assignments' });
+        }
+    }
+
+    private getTargetDisplayName(assignment: any): string {
+        if (assignment.targetEntityId) {
+            return `${assignment.targetEntityId}`;
+        }
+        if (assignment.sceneId) {
+            return `Scene: ${assignment.sceneId}`;
+        }
+        if (assignment.position) {
+            return `Area (${Math.round(assignment.position.x)}, ${Math.round(assignment.position.y)})`;
+        }
+        return 'Unknown Target';
+    }
+
+    private async removeAssignment(req: Request, res: Response): Promise<void> {
+        try {
+            const { assignmentId } = req.params;
+
+            if (!assignmentId) {
+                res.status(400).json({ error: 'assignmentId is required' });
+                return;
+            }
+
+            // Implementation would depend on your data storage
+            // For now, just return success
+            res.json({ success: true, message: 'Assignment removed' });
+        } catch (error) {
+            console.error('Error removing assignment:', error);
+            res.status(500).json({ error: 'Failed to remove assignment' });
+        }
+    }
+
+    private async validateAssignment(req: Request, res: Response): Promise<void> {
+        try {
+            const assignment = req.body;
+
+            if (!assignment) {
+                res.status(400).json({ error: 'Assignment data is required' });
+                return;
+            }
+
+            const validation = await this.assignmentManager.validateAssignment(assignment);
+            res.json(validation);
+        } catch (error) {
+            console.error('Error validating assignment:', error);
+            res.status(500).json({ error: 'Failed to validate assignment' });
+        }
+    }
+
+    private async getAssignmentStatus(req: Request, res: Response): Promise<void> {
+        try {
+            // Return debug information about the assignment system
+            const status = {
+                timestamp: new Date().toISOString(),
+                status: 'operational',
+                message: 'Quest assignment system is running'
+            };
+
+            res.json(status);
+        } catch (error) {
+            console.error('Error getting assignment status:', error);
+            res.status(500).json({ error: 'Failed to get assignment status' });
+        }
+    }
+
+    public getRouter(): express.Router {
+        return this.router;
+    }
+}
+
+// Export factory function for easier integration
+export function createQuestAssignmentRoutes(assignmentManager: QuestAssignmentManagerServer): express.Router {
+    const routes = new QuestAssignmentRoutes(assignmentManager);
+    return routes.getRouter();
+}

@@ -1,0 +1,741 @@
+import { EventEmitter } from 'events';
+import { QuestAssignmentManager, QuestAssignment, NodeAssignment, AssignmentType, NodeScope, ActiveQuestState, AssignmentTarget, AssignmentPreview, EnemySpawnData, ItemSpawnData } from '../../../shared/types/QuestAssignment';
+import { QuestEngine } from './QuestEngine';
+import { QuestProgressTracker } from './QuestProgressTracker';
+import { NPCManager } from '../npc/NPCManager';
+import { SceneManager } from '../scenes/SceneManager';
+import { EntityManager } from '../core/EntityManager';
+
+/**
+ * Server-side Quest Assignment Manager
+ * Handles the assignment of quests and quest nodes to game entities
+ */
+export class QuestAssignmentManagerServer extends EventEmitter implements QuestAssignmentManager {
+    private questAssignments: Map<string, QuestAssignment> = new Map();
+    private nodeAssignments: Map<string, NodeAssignment> = new Map();
+    private activeQuests: Map<string, Map<string, ActiveQuestState>> = new Map(); // playerId -> questId -> state
+    
+    // Index maps for fast lookups
+    private questToAssignments: Map<string, string[]> = new Map();
+    private npcToAssignments: Map<string, string[]> = new Map();
+    private sceneToAssignments: Map<string, string[]> = new Map();
+    private nodeToAssignments: Map<string, string[]> = new Map();
+
+    constructor(
+        private questEngine?: QuestEngine,
+        private progressTracker?: QuestProgressTracker,
+        private npcManager?: any,
+        private sceneManager?: any,
+        private entityManager?: EntityManager
+    ) {
+        super();
+        if (this.progressTracker) {
+            this.setupEventHandlers();
+        }
+    }
+
+    async initialize(gameWorld: any): Promise<void> {
+        // Initialize dependencies if not provided in constructor
+        if (!this.questEngine) {
+            this.questEngine = QuestEngine.getInstance();
+        }
+        if (!this.progressTracker) {
+            this.progressTracker = QuestProgressTracker.getInstance();
+        }
+        if (!this.entityManager) {
+            this.entityManager = EntityManager.getInstance();
+        }
+        
+        // Setup event handlers now that we have dependencies
+        this.setupEventHandlers();
+    }
+
+    private setupEventHandlers(): void {
+        if (!this.progressTracker) return;
+        
+        // Listen for quest progress updates
+        this.progressTracker.on('objectiveProgress', (data: any) => {
+            this.handleObjectiveProgress(data.playerId, data.questId, data.objectiveId, data.progress);
+        });
+
+        // Listen for player actions that might trigger node assignments
+        this.progressTracker.on('playerAction', (action: any) => {
+            this.handlePlayerAction(action);
+        });
+
+        // Listen for scene changes
+        if (this.sceneManager) {
+            this.sceneManager.on('playerSceneChange', (playerId: number, fromScene: string, toScene: string) => {
+                this.handlePlayerSceneChange(playerId, fromScene, toScene);
+            });
+        }
+    }
+
+    // === Assignment Management ===
+
+    async assignQuestToNPC(questId: string, npcId: string, sceneId?: string): Promise<QuestAssignment> {
+        const assignment: QuestAssignment = {
+            id: `qa_${questId}_${npcId}_${Date.now()}`,
+            questId,
+            assignmentType: AssignmentType.QUEST_GIVER,
+            npcId,
+            sceneId,
+            isActive: true,
+            createdAt: new Date()
+        };
+
+        this.questAssignments.set(assignment.id, assignment);
+        this.addToIndex(this.questToAssignments, questId, assignment.id);
+        this.addToIndex(this.npcToAssignments, npcId, assignment.id);
+        if (sceneId) {
+            this.addToIndex(this.sceneToAssignments, sceneId, assignment.id);
+        }
+
+        // Update NPC to have quest component
+        await this.updateNPCQuestComponent(npcId, assignment);
+
+        this.emit('questAssigned', { questId, npcId, sceneId, assignmentId: assignment.id });
+        return assignment;
+    }
+
+    async assignNodeToScene(questId: string, nodeId: string, sceneId: string, position?: { x: number; y: number }): Promise<NodeAssignment> {
+        const nodeAssignment: NodeAssignment = {
+            id: `na_${questId}_${nodeId}_${sceneId}_${Date.now()}`,
+            questId,
+            nodeId,
+            assignmentType: AssignmentType.SCENE_NODE,
+            scope: NodeScope.SCENE,
+            sceneId,
+            position,
+            isActive: true,
+            priority: 1
+        };
+
+        await this.configureNodeAssignmentFromQuest(nodeAssignment);
+        
+        this.nodeAssignments.set(nodeAssignment.id, nodeAssignment);
+        this.addToIndexMaps(nodeAssignment);
+
+        this.emit('nodeAssigned', { questId, nodeId, sceneId, assignmentId: nodeAssignment.id });
+        return nodeAssignment;
+    }
+
+    async assignNodeToNPC(questId: string, nodeId: string, npcId: string): Promise<NodeAssignment> {
+        const nodeAssignment: NodeAssignment = {
+            id: `na_${questId}_${nodeId}_${npcId}_${Date.now()}`,
+            questId,
+            nodeId,
+            assignmentType: AssignmentType.NPC_INTERACTION,
+            scope: NodeScope.ENTITY,
+            targetEntityId: npcId,
+            isActive: true,
+            priority: 1
+        };
+
+        await this.configureNodeAssignmentFromQuest(nodeAssignment);
+        
+        this.nodeAssignments.set(nodeAssignment.id, nodeAssignment);
+        this.addToIndexMaps(nodeAssignment);
+
+        // Update NPC behavior for this node
+        await this.updateNPCForNodeAssignment(npcId, nodeAssignment);
+
+        this.emit('nodeAssigned', { questId, nodeId, npcId, assignmentId: nodeAssignment.id });
+        return nodeAssignment;
+    }
+
+    async assignNodeToArea(questId: string, nodeId: string, sceneId: string, area: { x: number; y: number; radius: number }): Promise<NodeAssignment> {
+        const nodeAssignment: NodeAssignment = {
+            id: `na_${questId}_${nodeId}_area_${Date.now()}`,
+            questId,
+            nodeId,
+            assignmentType: AssignmentType.AREA_TRIGGER,
+            scope: NodeScope.SCENE,
+            sceneId,
+            position: { x: area.x, y: area.y },
+            radius: area.radius,
+            isActive: true,
+            priority: 1
+        };
+
+        await this.configureNodeAssignmentFromQuest(nodeAssignment);
+        
+        this.nodeAssignments.set(nodeAssignment.id, nodeAssignment);
+        this.addToIndexMaps(nodeAssignment);
+
+        this.emit('nodeAssigned', { questId, nodeId, sceneId, area, assignmentId: nodeAssignment.id });
+        return nodeAssignment;
+    }
+
+    // === Configuration Helpers ===
+
+    private async configureNodeAssignmentFromQuest(nodeAssignment: NodeAssignment): Promise<void> {
+        const quest = await this.questEngine.getQuestTemplate(nodeAssignment.questId);
+        if (!quest) throw new Error(`Quest ${nodeAssignment.questId} not found`);
+
+        // In the new quest system, we map nodeId to objectives
+        const objective = quest.objectives?.find((obj: any) => obj.id === nodeAssignment.nodeId);
+        if (!objective) throw new Error(`Objective ${nodeAssignment.nodeId} not found in quest ${nodeAssignment.questId}`);
+
+        nodeAssignment.displayName = objective.title || `Objective ${objective.type}`;
+        nodeAssignment.description = objective.description || '';
+
+        // Configure based on objective type
+        switch (objective.type) {
+            case 'spawn_enemy':
+                nodeAssignment.assignmentType = AssignmentType.ENEMY_SPAWN;
+                nodeAssignment.spawnData = this.createEnemySpawnData(objective.metadata);
+                break;
+
+            case 'collect_item':
+                nodeAssignment.assignmentType = AssignmentType.ITEM_COLLECTION;
+                nodeAssignment.itemData = this.createItemSpawnData(objective.metadata);
+                break;
+
+            case 'objective':
+                // Determine assignment type from objective
+                if (objective.metadata?.objectiveType === 'kill_entity') {
+                    nodeAssignment.assignmentType = AssignmentType.ENEMY_SPAWN;
+                    nodeAssignment.spawnData = this.createEnemySpawnDataFromObjective(objective.metadata);
+                } else if (objective.metadata?.objectiveType === 'collect_item') {
+                    nodeAssignment.assignmentType = AssignmentType.ITEM_COLLECTION;
+                    nodeAssignment.itemData = this.createItemSpawnDataFromObjective(objective.metadata);
+                } else if (objective.metadata?.objectiveType === 'talk_to_npc') {
+                    nodeAssignment.assignmentType = AssignmentType.NPC_INTERACTION;
+                }
+                break;
+        }
+    }
+
+    private createEnemySpawnData(nodeData: any): EnemySpawnData {
+        return {
+            enemyType: nodeData.enemyType || 'default_enemy',
+            quantity: nodeData.quantity || 1,
+            level: nodeData.level,
+            spawnPoints: nodeData.spawnPoints || [],
+            spawnRadius: nodeData.spawnRadius || 50,
+            respawnTime: nodeData.respawnTime || 30,
+            maxConcurrent: nodeData.maxConcurrent || nodeData.quantity || 1,
+            despawnOnComplete: nodeData.despawnOnComplete !== false,
+            lootOverrides: nodeData.lootOverrides || [],
+            aiOverrides: nodeData.aiOverrides || []
+        };
+    }
+
+    private createItemSpawnData(nodeData: any): ItemSpawnData {
+        return {
+            itemId: nodeData.itemId || nodeData.target,
+            quantity: nodeData.quantity || 1,
+            spawnPoints: nodeData.spawnPoints || [],
+            spawnChance: nodeData.spawnChance || 1.0,
+            respawnTime: nodeData.respawnTime || 0,
+            requiresInteraction: nodeData.requiresInteraction !== false,
+            visualEffect: nodeData.visualEffect
+        };
+    }
+
+    private createEnemySpawnDataFromObjective(objectiveData: any): EnemySpawnData {
+        return {
+            enemyType: objectiveData.target,
+            quantity: objectiveData.quantity || 1,
+            spawnPoints: [],
+            spawnRadius: 100,
+            respawnTime: 60,
+            maxConcurrent: Math.min(5, objectiveData.quantity || 1),
+            despawnOnComplete: true,
+            lootOverrides: [],
+            aiOverrides: []
+        };
+    }
+
+    private createItemSpawnDataFromObjective(objectiveData: any): ItemSpawnData {
+        return {
+            itemId: objectiveData.target,
+            quantity: objectiveData.quantity || 1,
+            spawnPoints: [],
+            spawnChance: 1.0,
+            respawnTime: 0,
+            requiresInteraction: true
+        };
+    }
+
+    // === Query Methods ===
+
+    async getAssignmentsForQuest(questId: string): Promise<QuestAssignment[]> {
+        const assignmentIds = this.questToAssignments.get(questId) || [];
+        return assignmentIds.map(id => this.questAssignments.get(id)).filter(Boolean) as QuestAssignment[];
+    }
+
+    async getNodeAssignmentsForQuest(questId: string): Promise<NodeAssignment[]> {
+        return Array.from(this.nodeAssignments.values()).filter(na => na.questId === questId);
+    }
+
+    async getAssignmentsForNPC(npcId: string): Promise<QuestAssignment[]> {
+        const assignmentIds = this.npcToAssignments.get(npcId) || [];
+        return assignmentIds.map(id => this.questAssignments.get(id)).filter(Boolean) as QuestAssignment[];
+    }
+
+    async getAssignmentsForScene(sceneId: string): Promise<(QuestAssignment | NodeAssignment)[]> {
+        const questAssignmentIds = this.sceneToAssignments.get(sceneId) || [];
+        const questAssignments = questAssignmentIds.map(id => this.questAssignments.get(id)).filter(Boolean) as QuestAssignment[];
+        
+        const nodeAssignments = Array.from(this.nodeAssignments.values()).filter(na => na.sceneId === sceneId);
+        
+        return [...questAssignments, ...nodeAssignments];
+    }
+
+    // === Runtime Operations ===
+
+    async activateQuest(playerId: string, questId: string): Promise<ActiveQuestState> {
+        const activeQuestState: ActiveQuestState = {
+            questId,
+            playerId,
+            activeNodes: [],
+            completedNodes: [],
+            nodeProgress: new Map(),
+            assignments: await this.getNodeAssignmentsForQuest(questId),
+            startedAt: new Date(),
+            lastUpdated: new Date()
+        };
+
+        if (!this.activeQuests.has(playerId)) {
+            this.activeQuests.set(playerId, new Map());
+        }
+        this.activeQuests.get(playerId)!.set(questId, activeQuestState);
+
+        // Activate initial nodes and spawn entities
+        await this.activateInitialNodes(activeQuestState);
+        
+        this.emit('questActivated', { playerId, questId, activeQuestState });
+        return activeQuestState;
+    }
+
+    async deactivateQuest(playerId: string, questId: string): Promise<void> {
+        const playerQuests = this.activeQuests.get(playerId);
+        if (!playerQuests) return;
+
+        const questState = playerQuests.get(questId);
+        if (!questState) return;
+
+        // Clean up spawned entities for this quest
+        await this.cleanupQuestEntities(questState);
+
+        playerQuests.delete(questId);
+        if (playerQuests.size === 0) {
+            this.activeQuests.delete(playerId);
+        }
+
+        this.emit('questDeactivated', { playerId, questId });
+    }
+
+    async updateNodeProgress(playerId: string, questId: string, nodeId: string, progress: any): Promise<void> {
+        const playerQuests = this.activeQuests.get(playerId);
+        if (!playerQuests) return;
+
+        const questState = playerQuests.get(questId);
+        if (!questState) return;
+
+        questState.nodeProgress.set(nodeId, progress);
+        questState.lastUpdated = new Date();
+
+        // Check if node is complete
+        const nodeAssignment = questState.assignments.find(a => a.nodeId === nodeId);
+        if (nodeAssignment && this.isNodeComplete(nodeAssignment, progress)) {
+            await this.completeNode(questState, nodeId);
+        }
+
+        this.emit('nodeProgressUpdated', { playerId, questId, nodeId, progress });
+    }
+
+    // === Event Handlers ===
+
+    private async handleObjectiveProgress(playerId: string, questId: string, objectiveId: string, progress: any): Promise<void> {
+        const playerQuests = this.activeQuests.get(playerId);
+        if (!playerQuests) return;
+
+        const questState = playerQuests.get(questId);
+        if (!questState) return;
+
+        // Update progress for relevant node assignments
+        for (const assignment of questState.assignments) {
+            if (this.doesAssignmentMatchObjective(assignment, objectiveId)) {
+                await this.updateNodeProgress(playerId, questId, assignment.nodeId, progress);
+            }
+        }
+    }
+
+    private async handlePlayerAction(action: any): Promise<void> {
+        // Handle player actions that trigger node assignments
+        const playerId = action.playerId;
+        const playerQuests = this.activeQuests.get(playerId);
+        if (!playerQuests) return;
+
+        for (const [questId, questState] of playerQuests) {
+            for (const assignment of questState.assignments) {
+                if (this.doesActionTriggerAssignment(assignment, action)) {
+                    await this.triggerNodeAssignment(questState, assignment, action);
+                }
+            }
+        }
+    }
+
+    private async handlePlayerSceneChange(playerId: string, fromScene: string | null, toScene: string): Promise<void> {
+        const playerQuests = this.activeQuests.get(playerId);
+        if (!playerQuests) return;
+
+        // Activate/deactivate scene-specific node assignments
+        for (const [questId, questState] of playerQuests) {
+            for (const assignment of questState.assignments) {
+                if (assignment.sceneId === toScene && !assignment.isActive) {
+                    await this.activateNodeAssignment(questState, assignment);
+                } else if (assignment.sceneId === fromScene && assignment.scope === NodeScope.SCENE) {
+                    await this.deactivateNodeAssignment(questState, assignment);
+                }
+            }
+        }
+    }
+
+    // === Helper Methods ===
+
+    private addToIndex(index: Map<string, string[]>, key: string, value: string): void {
+        if (!index.has(key)) {
+            index.set(key, []);
+        }
+        index.get(key)!.push(value);
+    }
+
+    private addToIndexMaps(nodeAssignment: NodeAssignment): void {
+        this.addToIndex(this.nodeToAssignments, nodeAssignment.nodeId, nodeAssignment.id);
+        if (nodeAssignment.sceneId) {
+            this.addToIndex(this.sceneToAssignments, nodeAssignment.sceneId, nodeAssignment.id);
+        }
+        if (nodeAssignment.targetEntityId) {
+            this.addToIndex(this.npcToAssignments, nodeAssignment.targetEntityId, nodeAssignment.id);
+        }
+    }
+
+    private async updateNPCQuestComponent(npcId: string, assignment: QuestAssignment): Promise<void> {
+        // Update NPC to offer this quest
+        if (this.npcManager && this.npcManager.addQuestToNPC) {
+            await this.npcManager.addQuestToNPC(npcId, assignment.questId);
+        }
+    }
+
+    private async updateNPCForNodeAssignment(npcId: string, nodeAssignment: NodeAssignment): Promise<void> {
+        // Update NPC behavior for quest node interactions
+        if (this.npcManager && this.npcManager.addNodeAssignmentToNPC) {
+            await this.npcManager.addNodeAssignmentToNPC(npcId, nodeAssignment);
+        }
+    }
+
+    private async activateInitialNodes(questState: ActiveQuestState): Promise<void> {
+        // Find and activate start nodes
+        const quest = await this.questEngine.getQuestTemplate(questState.questId);
+        if (!quest) return;
+
+        const startNodes = quest.objectives.filter(n => n.type === 'start');
+        for (const startNode of startNodes) {
+            const assignment = questState.assignments.find(a => a.nodeId === startNode.id);
+            if (assignment) {
+                await this.activateNodeAssignment(questState, assignment);
+            }
+        }
+    }
+
+    private async activateNodeAssignment(questState: ActiveQuestState, assignment: NodeAssignment): Promise<void> {
+        assignment.isActive = true;
+
+        // Spawn entities if needed
+        if (assignment.spawnData && assignment.sceneId) {
+            await this.spawnEnemiesForAssignment(assignment);
+        }
+
+        if (assignment.itemData && assignment.sceneId) {
+            await this.spawnItemsForAssignment(assignment);
+        }
+
+        questState.activeNodes.push(assignment.nodeId);
+        this.emit('nodeActivated', { questState, assignment });
+    }
+
+    private async deactivateNodeAssignment(questState: ActiveQuestState, assignment: NodeAssignment): Promise<void> {
+        assignment.isActive = false;
+        
+        // Clean up spawned entities
+        if (assignment.spawnData) {
+            await this.cleanupSpawnedEnemies(assignment);
+        }
+
+        if (assignment.itemData) {
+            await this.cleanupSpawnedItems(assignment);
+        }
+
+        const index = questState.activeNodes.indexOf(assignment.nodeId);
+        if (index > -1) {
+            questState.activeNodes.splice(index, 1);
+        }
+
+        this.emit('nodeDeactivated', { questState, assignment });
+    }
+
+    private async spawnEnemiesForAssignment(assignment: NodeAssignment): Promise<void> {
+        if (!assignment.spawnData || !assignment.sceneId) return;
+
+        const spawnData = assignment.spawnData;
+        const spawnPoints = spawnData.spawnPoints.length > 0 ? spawnData.spawnPoints : 
+            [assignment.position || { x: 0, y: 0 }];
+
+        for (let i = 0; i < Math.min(spawnData.quantity, spawnData.maxConcurrent || spawnData.quantity); i++) {
+            const spawnPoint = spawnPoints[i % spawnPoints.length];
+            await this.entityManager.spawnQuestEnemy({
+                questId: assignment.questId,
+                nodeId: assignment.nodeId,
+                assignmentId: assignment.id,
+                enemyType: spawnData.enemyType,
+                position: spawnPoint,
+                sceneId: assignment.sceneId,
+                level: spawnData.level,
+                lootOverrides: spawnData.lootOverrides,
+                aiOverrides: spawnData.aiOverrides
+            });
+        }
+    }
+
+    private async spawnItemsForAssignment(assignment: NodeAssignment): Promise<void> {
+        if (!assignment.itemData || !assignment.sceneId) return;
+
+        const itemData = assignment.itemData;
+        const spawnPoints = itemData.spawnPoints.length > 0 ? itemData.spawnPoints :
+            [assignment.position || { x: 0, y: 0 }];
+
+        for (const spawnPoint of spawnPoints) {
+            if (Math.random() <= (itemData.spawnChance || 1.0)) {
+                await this.entityManager.spawnQuestItem({
+                    questId: assignment.questId,
+                    nodeId: assignment.nodeId,
+                    assignmentId: assignment.id,
+                    itemId: itemData.itemId,
+                    quantity: itemData.quantity,
+                    position: spawnPoint,
+                    sceneId: assignment.sceneId,
+                    requiresInteraction: itemData.requiresInteraction,
+                    visualEffect: itemData.visualEffect
+                });
+            }
+        }
+    }
+
+    private isNodeComplete(assignment: NodeAssignment, progress: any): boolean {
+        // Implement node completion logic based on assignment type and progress
+        switch (assignment.assignmentType) {
+            case AssignmentType.ENEMY_SPAWN:
+                return progress.killed >= (assignment.spawnData?.quantity || 1);
+            case AssignmentType.ITEM_COLLECTION:
+                return progress.collected >= (assignment.itemData?.quantity || 1);
+            default:
+                return progress.complete === true;
+        }
+    }
+
+    private async completeNode(questState: ActiveQuestState, nodeId: string): Promise<void> {
+        if (!questState.completedNodes.includes(nodeId)) {
+            questState.completedNodes.push(nodeId);
+            
+            const index = questState.activeNodes.indexOf(nodeId);
+            if (index > -1) {
+                questState.activeNodes.splice(index, 1);
+            }
+
+            // Activate next nodes in quest flow
+            await this.activateNextNodes(questState, nodeId);
+            
+            this.emit('nodeCompleted', { questState, nodeId });
+        }
+    }
+
+    private async activateNextNodes(questState: ActiveQuestState, completedNodeId: string): Promise<void> {
+        const quest = await this.questEngine.getQuestTemplate(questState.questId);
+        if (!quest) return;
+
+        // Find connections from completed node
+        const connections = quest.objectives.filter((c: any) => c.fromNodeId === completedNodeId);
+        
+        for (const connection of connections) {
+            const assignment = questState.assignments.find(a => a.nodeId === connection.toNodeId);
+            if (assignment && !questState.activeNodes.includes(connection.toNodeId)) {
+                await this.activateNodeAssignment(questState, assignment);
+            }
+        }
+    }
+
+    private doesAssignmentMatchObjective(assignment: NodeAssignment, objectiveId: string): boolean {
+        // Check if node assignment corresponds to the given objective
+        return assignment.nodeId === objectiveId;
+    }
+
+    private doesActionTriggerAssignment(assignment: NodeAssignment, action: any): boolean {
+        // Check if player action should trigger this assignment
+        switch (assignment.assignmentType) {
+            case AssignmentType.AREA_TRIGGER:
+                return this.isPlayerInArea(action.position, assignment.position, assignment.radius);
+            case AssignmentType.NPC_INTERACTION:
+                return action.type === 'npc_interact' && action.npcId === assignment.targetEntityId;
+            default:
+                return false;
+        }
+    }
+
+    private isPlayerInArea(playerPos: any, areaPos: any, radius: number = 50): boolean {
+        if (!playerPos || !areaPos) return false;
+        const dx = playerPos.x - areaPos.x;
+        const dy = playerPos.y - areaPos.y;
+        return Math.sqrt(dx * dx + dy * dy) <= radius;
+    }
+
+    private async triggerNodeAssignment(questState: ActiveQuestState, assignment: NodeAssignment, action: any): Promise<void> {
+        // Handle assignment triggering
+        if (!assignment.isActive) {
+            await this.activateNodeAssignment(questState, assignment);
+        }
+    }
+
+    private async cleanupQuestEntities(questState: ActiveQuestState): Promise<void> {
+        // Clean up all entities spawned for this quest
+        for (const assignment of questState.assignments) {
+            if (assignment.spawnData) {
+                await this.cleanupSpawnedEnemies(assignment);
+            }
+            if (assignment.itemData) {
+                await this.cleanupSpawnedItems(assignment);
+            }
+        }
+    }
+
+    private async cleanupSpawnedEnemies(assignment: NodeAssignment): Promise<void> {
+        await this.entityManager.cleanupQuestEntities(assignment.questId, assignment.nodeId, 'enemy');
+    }
+
+    private async cleanupSpawnedItems(assignment: NodeAssignment): Promise<void> {
+        await this.entityManager.cleanupQuestEntities(assignment.questId, assignment.nodeId, 'item');
+    }
+
+    // === Editor Support Methods ===
+
+    async getAvailableTargets(sceneId: string, targetType: string): Promise<AssignmentTarget[]> {
+        const targets: AssignmentTarget[] = [];
+
+        switch (targetType) {
+            case 'npc':
+                if (this.npcManager && this.npcManager.getNPCsInScene) {
+                    const npcs = await this.npcManager.getNPCsInScene(sceneId);
+                    targets.push(...npcs.map(npc => ({
+                        type: 'npc' as const,
+                        id: npc.id,
+                        name: npc.name || `NPC ${npc.id}`,
+                        position: npc.position,
+                        sceneId
+                    })));
+                }
+                break;
+
+            case 'scene':
+                targets.push({
+                    type: 'scene',
+                    id: sceneId,
+                    name: `Scene ${sceneId}`,
+                    sceneId
+                });
+                break;
+
+            case 'area':
+                // Could return predefined areas or allow free placement
+                break;
+        }
+
+        return targets;
+    }
+
+    async previewAssignment(questId: string, nodeId: string, target: AssignmentTarget): Promise<AssignmentPreview> {
+        const quest = await this.questEngine.getQuestTemplate(questId);
+        const node = quest?.nodes.find((n: any) => n.id === nodeId);
+        
+        const preview: AssignmentPreview = {
+            assignmentId: `preview_${questId}_${nodeId}_${target.id}`,
+            targetType: target.type,
+            targetName: target.name,
+            questName: quest?.name || 'Unknown Quest',
+            nodeName: node?.title || node?.data?.title || 'Unknown Node',
+            assignmentType: this.getAssignmentTypeForTarget(target.type),
+            scope: target.type === 'scene' ? NodeScope.SCENE : NodeScope.ENTITY,
+            isValid: true,
+            warnings: [],
+            errors: []
+        };
+
+        // Validate assignment
+        if (!quest) {
+            preview.isValid = false;
+            preview.errors.push('Quest not found');
+        }
+
+        if (!node) {
+            preview.isValid = false;
+            preview.errors.push('Node not found in quest');
+        }
+
+        // Add warnings for specific cases
+        if (target.type === 'npc' && node?.type === 'spawn_enemy') {
+            preview.warnings.push('Assigning enemy spawn to NPC may cause unexpected behavior');
+        }
+
+        return preview;
+    }
+
+    async validateAssignment(assignment: NodeAssignment): Promise<{ valid: boolean; errors: string[]; warnings: string[] }> {
+        const errors: string[] = [];
+        const warnings: string[] = [];
+
+        // Validate quest exists
+        const quest = await this.questEngine.getQuestTemplate(assignment.questId);
+        if (!quest) {
+            errors.push(`Quest ${assignment.questId} not found`);
+        }
+
+        // Validate node exists in quest
+        const node = quest?.nodes.find((n: any) => n.id === assignment.nodeId);
+        if (!node) {
+            errors.push(`Node ${assignment.nodeId} not found in quest`);
+        }
+
+        // Validate entity exists if specified
+        if (assignment.targetEntityId && this.npcManager && this.npcManager.getNPC) {
+            const entity = await this.npcManager.getNPC(assignment.targetEntityId);
+            if (!entity) {
+                errors.push(`Target entity ${assignment.targetEntityId} not found`);
+            }
+        }
+
+        // Validate scene exists if specified
+        if (assignment.sceneId && this.sceneManager && this.sceneManager.sceneExists) {
+            const sceneExists = await this.sceneManager.sceneExists(assignment.sceneId);
+            if (!sceneExists) {
+                errors.push(`Scene ${assignment.sceneId} not found`);
+            }
+        }
+
+        return {
+            valid: errors.length === 0,
+            errors,
+            warnings
+        };
+    }
+
+    private getAssignmentTypeForTarget(targetType: string): AssignmentType {
+        switch (targetType) {
+            case 'npc': return AssignmentType.NPC_INTERACTION;
+            case 'scene': return AssignmentType.SCENE_NODE;
+            case 'area': return AssignmentType.AREA_TRIGGER;
+            default: return AssignmentType.GLOBAL_NODE;
+        }
+    }
+}
